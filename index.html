@@ -136,6 +136,17 @@
         .btn:disabled, .btn-action:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
         .btn-large { font-size: 20px; padding: 25px; }
         .price-tag { font-size: 14px; color: var(--text-muted); margin-top: 5px; }
+        .stock-tag { font-size: 12px; color: #2ecc71; margin-top: 4px; font-weight: bold; }
+        .stock-tag.low { color: #f39c12; }
+        .stock-tag.out { color: #e74c3c; }
+        .stock-tag.stale { color: #888; font-weight: normal; }
+        .stock-note { font-size: 13px; margin-top: 8px; color: var(--text-muted); }
+        .stock-note.out { color: #e74c3c; font-weight: bold; }
+        .stock-group th.stock-group-title { text-align:left; background:#222; color:var(--primary); font-size:13px; text-transform:none; letter-spacing:0; padding:10px 6px; }
+        .stock-sold { color:#888; font-size:13px; }
+        .stock-left { font-weight:bold; font-size:16px; }
+        .stock-left.out { color:#e74c3c; }
+        .stock-left.low { color:#f39c12; }
         
         .quantity-selector { display: flex; align-items: center; justify-content: center; gap: 20px; margin: 20px 0; }
         .qty-btn { background: #444; border: none; color: white; width: 40px; height: 40px; border-radius: 50%; font-size: 20px; cursor: pointer; min-height: 48px; }
@@ -557,7 +568,7 @@
         <p class="prod-hint">Acá podés crear, modificar o eliminar productos y cambiar sus precios. Los cambios se aplican a la sucursal seleccionada arriba y recién se guardan cuando apretás <strong>Guardar cambios</strong>.</p>
         <div class="prod-tabs" id="prod-tabs"></div>
         <div id="prod-panels"></div>
-        <div class="prod-footer">
+        <div class="prod-footer" id="prod-footer">
             <span id="prod-dirty-indicator" style="flex:1; font-size:13px; color:var(--text-muted);"></span>
             <button class="btn" style="width:auto; min-height:48px; padding:10px 18px;" onclick="discardProductos()">↩️ Descartar</button>
             <button class="btn-action" style="width:auto; margin-top:0; font-size:16px; padding:12px 24px;" onclick="saveProductos()">💾 Guardar cambios</button>
@@ -811,6 +822,7 @@ function startHeartbeat() {
     heartbeatSawServer = false;
     unsubscribeHeartbeat = firestore.collection('branches').doc(currentBranch)
         .onSnapshot({ includeMetadataChanges: true }, snap => {
+            if (snap.exists) setStockFromSnapshot(snap.data());
             if (!snap.metadata.fromCache) {
                 heartbeatSawServer = true;
                 if (heartbeatGraceTimer) { clearTimeout(heartbeatGraceTimer); heartbeatGraceTimer = null; }
@@ -1127,9 +1139,9 @@ const PIZZA_FORMATS_DEFAULT = [
     { key: 'p36', label: 'Cuatro Cuartos (36p)',  emoji: '🍕', parts: 4, enabled: true, fractionMode: 'manual' }
 ];
 const PIZZA_FORMATS_TRUCK = [
-    { key: 'pizzaEntera',  label: 'Pizza entera', emoji: '🍕', parts: 1, enabled: true, defaultPrice: 18000 },
-    { key: 'mediaPizza',   label: 'Media pizza',  emoji: '🍕', parts: 1, enabled: true, defaultPrice: 10000 },
-    { key: 'dosPorciones', label: '2 porciones',  emoji: '🍕', parts: 1, enabled: true, defaultPrice: 5000  }
+    { key: 'pizzaEntera',  label: 'Pizza entera', emoji: '🍕', parts: 1, enabled: true, defaultPrice: 18000, stockFactor: 1 },
+    { key: 'mediaPizza',   label: 'Media pizza',  emoji: '🍕', parts: 1, enabled: true, defaultPrice: 10000, stockFactor: 0.5 },
+    { key: 'dosPorciones', label: '2 porciones',  emoji: '🍕', parts: 1, enabled: true, defaultPrice: 5000,  stockFactor: 0.25 }
 ];
 // De dónde salían los precios por mitad / cuarto antes de ser configurables (para migrar una sola vez)
 const LEGACY_FRACTION_FIELDS = { p8: { half: 'p4' }, p18: { half: 'p8' }, p36: { half: 'p18', quarter: 'p8' } };
@@ -1172,7 +1184,7 @@ function mergeBranchConfig(branch, stored) {
     if (Array.isArray(stored.simpleCategories)) cfg.simpleCategories = stored.simpleCategories
         .filter(c => c && c.key).map(c => ({ key: c.key, label: c.label || c.key, emoji: c.emoji || '🛒', enabled: c.enabled !== false }));
     if (Array.isArray(stored.pizzaFormats) && stored.pizzaFormats.length) cfg.pizzaFormats = stored.pizzaFormats
-        .filter(f => f && f.key).map(f => ({ key: f.key, label: f.label || f.key, emoji: f.emoji || '🍕', parts: [1, 2, 4].includes(Number(f.parts)) ? Number(f.parts) : 1, enabled: f.enabled !== false, defaultPrice: f.defaultPrice || null, fractionMode: f.fractionMode === 'auto' ? 'auto' : 'manual' }));
+        .filter(f => f && f.key).map(f => ({ key: f.key, label: f.label || f.key, emoji: f.emoji || '🍕', parts: [1, 2, 4].includes(Number(f.parts)) ? Number(f.parts) : 1, enabled: f.enabled !== false, defaultPrice: f.defaultPrice || null, fractionMode: f.fractionMode === 'auto' ? 'auto' : 'manual', stockFactor: (Number(f.stockFactor) > 0 ? Number(f.stockFactor) : 1) }));
     if (Array.isArray(stored.empanadaSizes)) cfg.empanadaSizes = EMP_SIZES_ALL.filter(x => stored.empanadaSizes.includes(x));
     if (stored.empanadaMixPricing === 'general' || stored.empanadaMixPricing === 'proporcional') cfg.empanadaMixPricing = stored.empanadaMixPricing;
     if (typeof stored.consumoPropio === 'boolean') cfg.consumoPropio = stored.consumoPropio;
@@ -1266,6 +1278,145 @@ function getEmpanadaVarieties() {
     return empanadaVarieties[currentBranch] || empanadaVarieties.sucursal1;
 }
 
+// ── STOCK POR PRODUCTO ─────────────────────────────────────────────────
+// Se guarda en branches/{sucursal}.stock = { [clave]: { track, initial, qty, date, allowNegative } }
+//   track:         el producto controla stock
+//   initial / qty: cantidad cargada para el día y cantidad que queda (qty baja con cada venta)
+//   date:          día (AAAA-MM-DD) para el que se cargó; si no es hoy, el stock está "sin cargar hoy"
+//   allowNegative: permite vender aunque no quede stock (queda en negativo)
+// Claves: 'pizza|<id variedad>', 'emp|<key variedad>', '<categoría>|<id producto>'.
+// Las ventas descuentan con FieldValue.increment (sirve offline y no pisa lo que descuentan otros equipos).
+let branchStock = {};
+
+function newProductId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function localDateKey(d) {
+    const x = d ? new Date(d) : new Date();
+    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+}
+function stockKeyPizza(p) { return p ? 'pizza|' + (p.id || p.name) : null; }
+function stockKeyEmp(v) { return v ? 'emp|' + v.key : null; }
+function stockKeySimple(catKey, x) { return x ? catKey + '|' + (x.id || x.name) : null; }
+function fmtQty(n) { return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100).replace('.', ','); }
+
+// Entrada de stock de un producto, solo si controla stock
+function stockEntry(key) {
+    const e = key ? branchStock[key] : null;
+    return e && e.track ? e : null;
+}
+function stockIsToday(e) { return !!e && e.date === localDateKey(); }
+// Lo que ya está en el pedido actual (todavía no descontado) para esa clave
+function stockReserved(key) {
+    return currentOrder.reduce((t, it) => t + (it.stockUse || []).filter(u => u.key === key).reduce((a, u) => a + u.n * (it.qty || 1), 0), 0);
+}
+// Cantidad disponible hoy (null si el producto no controla stock o no se cargó hoy)
+function stockAvailable(key) {
+    const e = stockEntry(key);
+    if (!e || !stockIsToday(e)) return null;
+    return (Number(e.qty) || 0) - stockReserved(key);
+}
+// ¿Se puede vender `need` unidades más? (bloquea solo si controla stock, está cargado hoy y no permite negativo)
+function stockCanSell(key, need) {
+    const e = stockEntry(key);
+    if (!e || !stockIsToday(e) || e.allowNegative) return true;
+    return stockAvailable(key) + 1e-9 >= (need || 1);
+}
+function stockBadge(key, need) {
+    const e = stockEntry(key);
+    if (!e) return '';
+    if (!stockIsToday(e)) return `<div class="stock-tag stale" data-stock-badge>📦 stock sin cargar hoy</div>`;
+    const avail = stockAvailable(key);
+    const cls = avail <= 0 ? 'out' : (avail <= 3 ? 'low' : '');
+    const txt = avail <= 0 ? (e.allowNegative ? `📦 sin stock (${fmtQty(avail)})` : '📦 sin stock') : `📦 quedan ${fmtQty(avail)}`;
+    return `<div class="stock-tag ${cls}" data-stock-badge>${txt}</div>`;
+}
+// Atributos para el botón de un producto en la Caja: deshabilitado si no se puede vender
+function stockBtnAttrs(key, need) {
+    if (!stockEntry(key)) return '';
+    return ` data-stock-key="${key}" data-stock-need="${need || 1}"${stockCanSell(key, need) ? '' : ' disabled title="Sin stock"'}`;
+}
+// Refresca badges y botones de la Caja cuando cambia el stock (ventas de otros equipos) sin redibujar todo
+function refreshStockViews() {
+    document.querySelectorAll('[data-stock-key]').forEach(btn => {
+        const key = btn.dataset.stockKey, need = Number(btn.dataset.stockNeed) || 1;
+        btn.disabled = !stockCanSell(key, need);
+        if (btn.disabled) btn.title = 'Sin stock'; else btn.removeAttribute('title');
+        const badge = btn.querySelector('[data-stock-badge]');
+        const html = stockBadge(key, need);
+        if (badge) { if (html) badge.outerHTML = html; else badge.remove(); }
+        else if (html) btn.insertAdjacentHTML('beforeend', html);
+    });
+    if (prodActiveTab === 'stock' && !stockDirty) {
+        const sec = document.querySelector('.section.active');
+        if (sec && sec.id === 'productos') renderProdStock();
+    }
+}
+function setStockFromSnapshot(data) {
+    const next = (data && data.stock && typeof data.stock === 'object') ? data.stock : {};
+    if (JSON.stringify(next) === JSON.stringify(branchStock)) return;
+    branchStock = next;
+    refreshStockViews();
+}
+
+// Uso de stock de la pizza que se está armando: cada variedad consume su fracción × el factor del formato
+function pizzaStockUse() {
+    const fmt = flowState.format;
+    const s = flowState.selections.map(i => db.pizzas[i]).filter(Boolean);
+    if (!fmt || !s.length) return [];
+    const factor = Number(fmt.stockFactor) > 0 ? Number(fmt.stockFactor) : 1;
+    const n = flowState.numVarieties;
+    const use = {};
+    const add = (p, frac) => { const k = stockKeyPizza(p); use[k] = (use[k] || 0) + frac * factor; };
+    if (n === 1) add(s[0], 1);
+    else if (n === 2) s.slice(0, 2).forEach(p => add(p, 0.5));
+    else if (n === 3) s.forEach((p, i) => add(p, i === flowState.doubleVariety ? 0.5 : 0.25));
+    else s.slice(0, 4).forEach(p => add(p, 0.25));
+    return Object.entries(use).map(([key, n]) => ({ key, n }));
+}
+// Fracción que ocupa la próxima variedad a elegir (para avisar en el botón)
+function pizzaNextPartNeed() {
+    const fmt = flowState.format;
+    const factor = fmt && Number(fmt.stockFactor) > 0 ? Number(fmt.stockFactor) : 1;
+    const n = flowState.numVarieties;
+    if (n === 1) return factor;
+    if (n === 2) return 0.5 * factor;
+    if (n === 3) return 0.25 * factor; // la que va doble se elige después
+    return 0.25 * factor;
+}
+// Chequea que todo lo que usa un ítem (stockUse × qty) se pueda vender. Devuelve el nombre del producto que falta o null.
+function stockProblem(stockUse, qty) {
+    for (const u of stockUse || []) {
+        if (!stockCanSell(u.key, u.n * (qty || 1))) return stockProductName(u.key);
+    }
+    return null;
+}
+function stockProductName(key) {
+    const [kind, id] = (key || '').split('|');
+    if (kind === 'pizza') { const p = db.pizzas.find(x => (x.id || x.name) === id); return p ? p.name : id; }
+    if (kind === 'emp') { const v = getEmpanadaVarieties().find(x => x.key === id); return v ? `Empanada ${v.name}` : id; }
+    const x = getSimpleItems(kind).find(x => (x.id || x.name) === id);
+    return x ? simpleItemTitle(x) : id;
+}
+function stockBlockedDialog(name) {
+    showDialog('📦 Sin stock', `No queda stock de <strong>${name}</strong> para hoy. Si igual lo querés vender, el admin puede permitir "vender sin stock" para ese producto en Productos → Stock.`, [{ text: 'Entendido', action: closeDialog }]);
+}
+// Descuenta (sign = -1) o devuelve (sign = +1) el stock de los ítems de una venta
+function applyStockForSale(items, sign) {
+    const inc = {};
+    (items || []).forEach(it => (it.stockUse || []).forEach(u => {
+        if (!stockEntry(u.key)) return;
+        inc[u.key] = (inc[u.key] || 0) + sign * u.n * (it.qty || 1);
+    }));
+    const keys = Object.keys(inc).filter(k => inc[k] !== 0);
+    if (!keys.length) return Promise.resolve();
+    const args = [];
+    keys.forEach(k => { args.push(new firebase.firestore.FieldPath('stock', k, 'qty'), firebase.firestore.FieldValue.increment(inc[k])); });
+    // Reflejar enseguida en memoria (el snapshot del servidor lo confirma después)
+    keys.forEach(k => { branchStock[k].qty = (Number(branchStock[k].qty) || 0) + inc[k]; });
+    refreshStockViews();
+    return firestore.collection('branches').doc(currentBranch).update(...args)
+        .catch(e => console.warn('No se pudo actualizar el stock:', e.code || e.message));
+}
+
 // Completa en `data` (db o un borrador) lo que falte: variedades de empanadas, extras.
 // Devuelve true si tuvo que agregar algo (para saber si hay que persistir).
 function ensureProductDefaults(data) {
@@ -1286,7 +1437,10 @@ function ensureProductDefaults(data) {
     if (!Array.isArray(data.pizzas)) { data.pizzas = []; changed = true; }
     getSimpleCategories(true).forEach(c => {
         if (!Array.isArray(data[c.key])) { data[c.key] = []; changed = true; }
+        data[c.key].forEach(x => { if (x && !x.id) { x.id = newProductId(); changed = true; } });
     });
+    // Id interno estable por variedad / producto (el stock se guarda por id, así renombrar no lo pierde)
+    data.pizzas.forEach(p => { if (p && !p.id) { p.id = newProductId(); changed = true; } });
     const cfg = getBranchConfig();
     // Migración única (v2): el truck pasaba de una lista fija de variedades a "ocultas" por variedad,
     // y los precios por mitad / cuarto pasan a guardarse explícitamente en cada variedad.
@@ -1621,9 +1775,9 @@ function renderNavigation() {
 function switchTab(tabId, btn) {
     // Aviso si se sale de Productos con cambios sin guardar
     const currentSec = document.querySelector('.section.active');
-    if (currentSec && currentSec.id === 'productos' && tabId !== 'productos' && prodDirty) {
-        if (!confirm('Tenés cambios sin guardar en Productos. ¿Salir sin guardar?')) return;
-        prodDirty = false;
+    if (currentSec && currentSec.id === 'productos' && tabId !== 'productos' && (prodDirty || stockDirty)) {
+        if (!confirm(`Tenés cambios sin guardar en ${stockDirty && !prodDirty ? 'Stock' : 'Productos'}. ¿Salir sin guardar?`)) return;
+        prodDirty = false; stockDirty = false;
     }
     if (currentSec && currentSec.id === 'configuracion' && tabId !== 'configuracion' && cfgDirty) {
         if (!confirm('Tenés cambios sin guardar en Configuración. ¿Salir sin guardar?')) return;
@@ -1757,6 +1911,7 @@ async function loadBranchData() {
     try {
         const doc = await firestore.collection('branches').doc(currentBranch).get();
         branchCfg = mergeBranchConfig(currentBranch, doc.exists ? doc.data().config : null);
+        branchStock = (doc.exists && doc.data().stock && typeof doc.data().stock === 'object') ? doc.data().stock : {};
         if (doc.exists && doc.data().prices) {
             db = doc.data().prices;
             // Completar lo que falte (variedades de empanadas, extras) y persistir si se agregó algo
@@ -1772,6 +1927,7 @@ async function loadBranchData() {
     } catch (e) {
         console.warn('[offline] No se pudieron leer los precios (sin conexión y sin cache):', e.code || e.message);
         branchCfg = defaultBranchConfig(currentBranch);
+        branchStock = {};
         db = JSON.parse(JSON.stringify(defaultData));
         ensureProductDefaults(db);
         pricesUnavailable = true;
@@ -2206,9 +2362,10 @@ function renderFlow() {
                 <h2 class="step-title">3. Elegí la variedad</h2>
                 <div class="grid-buttons">
                     ${getVisiblePizzas().map(p => `
-                        <button class="btn" onclick="selectKetoVariety(${db.pizzas.indexOf(p)})">
+                        <button class="btn" onclick="selectKetoVariety(${db.pizzas.indexOf(p)})"${stockBtnAttrs(stockKeyPizza(p), 1)}>
                             ${p.name}
                             <div class="price-tag">${formatMoney(ketoPrice(p))}</div>
+                            ${stockBadge(stockKeyPizza(p), 1)}
                         </button>
                     `).join('')}
                 </div>
@@ -2222,6 +2379,7 @@ function renderFlow() {
                     <h3>Pizza Keto (${flowState.ketoDough})</h3>
                     <p style="color:var(--text-muted)">${p.name}</p>
                     <h2 style="color:var(--primary); margin-top:10px;">${formatMoney(ketoPrice(p))} c/u</h2>
+                    ${stockNoteFor([{ key: stockKeyPizza(p), n: 1 }], flowState.qty)}
                 </div>
                 <div class="quantity-selector">
                     <button class="qty-btn" onclick="changeQty(-1)">-</button>
@@ -2285,9 +2443,10 @@ function renderFlow() {
                     </div>
                     <div class="grid-buttons">
                         ${getVisiblePizzas().map((p) => `
-                            <button class="btn" onclick="selectPizzaVariety(${db.pizzas.indexOf(p)})">
+                            <button class="btn" onclick="selectPizzaVariety(${db.pizzas.indexOf(p)})"${stockBtnAttrs(stockKeyPizza(p), pizzaNextPartNeed())}>
                                 ${p.name}
                                 <div class="price-tag">${formatMoney(pizzaPrice(p, fmt, part))}${partLabel}</div>
+                                ${stockBadge(stockKeyPizza(p), pizzaNextPartNeed())}
                             </button>
                         `).join('')}
                     </div>
@@ -2303,6 +2462,7 @@ function renderFlow() {
                     <h3>${pizzaItemTitle()}</h3>
                     <p style="color:var(--text-muted)">${desc}</p>
                     <h2 style="color:var(--primary); margin-top:10px;">${formatMoney(price)} c/u</h2>
+                    ${stockNoteFor(pizzaStockUse(), flowState.qty)}
                 </div>
                 <div class="quantity-selector">
                     <button class="qty-btn" onclick="changeQty(-1)">-</button>
@@ -2342,7 +2502,7 @@ function renderFlow() {
             if (flowState.size === 'unidad') {
                 const varieties = getEmpanadaVarieties();
                 const varBtns = varieties.map(v => `
-                        <button class="btn ${flowState.selections[0]===v.name?'selected':''}" onclick="flowState.selections[0]='${escAttr(v.name)}'; renderFlow()">${v.emoji} ${v.name}<br><span class="price-tag">${formatMoney(empanadaVarietyPrice(v, 'unidad'))}</span></button>`).join('');
+                        <button class="btn ${flowState.selections[0]===v.name?'selected':''}" onclick="flowState.selections[0]='${escAttr(v.name)}'; renderFlow()"${stockBtnAttrs(stockKeyEmp(v), 1)}>${v.emoji} ${v.name}<br><span class="price-tag">${formatMoney(empanadaVarietyPrice(v, 'unidad'))}</span>${stockBadge(stockKeyEmp(v), 1)}</button>`).join('');
                 const selVar = varieties.find(v => v.name === flowState.selections[0]);
                 const unitPrice = selVar ? empanadaVarietyPrice(selVar, 'unidad') : db.empanadas.unidad;
                 html = `
@@ -2355,6 +2515,7 @@ function renderFlow() {
                         <div class="price-box">
                             <span style="color:var(--text-muted)">Precio:</span>
                             <strong style="color:var(--primary); font-size:20px;">${formatMoney(unitPrice)} c/u</strong>
+                            ${selVar ? stockNoteFor([{ key: stockKeyEmp(selVar), n: 1 }], flowState.qty) : ''}
                         </div>
                         <div class="quantity-selector">
                             <button class="qty-btn" onclick="changeQty(-1)">-</button>
@@ -2372,11 +2533,11 @@ function renderFlow() {
                 let ready = tot === req;
                 const splitRows = varieties.map(v => `
                         <div class="split-row">
-                            <span style="font-size:18px;">${v.emoji} ${v.name}</span>
+                            <span style="font-size:18px;">${v.emoji} ${v.name}${stockBadge(stockKeyEmp(v), 1)}</span>
                             <div class="quantity-selector" style="margin:0;">
                                 <button class="qty-btn" onclick="changeEmpSplit('${v.key}', -1)">-</button>
                                 <div class="qty-display">${flowState.empSplit[v.key] || 0}</div>
-                                <button class="qty-btn" onclick="changeEmpSplit('${v.key}', 1)">+</button>
+                                <button class="qty-btn" onclick="changeEmpSplit('${v.key}', 1)" ${stockCanSell(stockKeyEmp(v), (flowState.empSplit[v.key] || 0) + 1) ? '' : 'disabled title="Sin stock"'}>+</button>
                             </div>
                         </div>`).join('');
                 const listPrice = calculateEmpanadaPackPrice();
@@ -2425,7 +2586,7 @@ function renderFlow() {
         const items = getSimpleItems(cat.key);
         const sel = flowState.selections[0];
         const itemBtns = items.map((x, i) => `
-                <button class="btn ${sel === i ? 'selected' : ''}" onclick="flowState.selections[0]=${i}; renderFlow()">${simpleItemTitle(x)}<br><span class="price-tag">${formatMoney(Number(x.price) || 0)}</span></button>`).join('');
+                <button class="btn ${sel === i ? 'selected' : ''}" onclick="flowState.selections[0]=${i}; renderFlow()"${stockBtnAttrs(stockKeySimple(cat.key, x), 1)}>${simpleItemTitle(x)}<br><span class="price-tag">${formatMoney(Number(x.price) || 0)}</span>${stockBadge(stockKeySimple(cat.key, x), 1)}</button>`).join('');
         html = `
             ${backBtn('resetFlow()')}
             <h2 class="step-title">2. ${cat.emoji} ${cat.label}</h2>
@@ -2433,6 +2594,7 @@ function renderFlow() {
                 ${itemBtns || `<p style="color:var(--text-muted); grid-column:1/-1;">No hay productos cargados en ${cat.label}. Se agregan desde la pestaña Productos.</p>`}
             </div>
             ${sel != null && items[sel] ? `
+                ${stockNoteFor([{ key: stockKeySimple(cat.key, items[sel]), n: 1 }], flowState.qty)}
                 <div class="quantity-selector">
                     <button class="qty-btn" onclick="changeQty(-1)">-</button>
                     <div class="qty-display">${flowState.qty}</div>
@@ -2482,6 +2644,21 @@ function notesField(id) {
             <label style="display:block; color:var(--text-muted); font-size:13px; margin-bottom:6px;">📝 Aclaraciones / Pedido especial (opcional)</label>
             <textarea id="${id}" rows="2" placeholder="Ej: sin ajo, sin aceitunas, bien cocida..." style="width:100%; padding:10px; background:#333; border:1px solid #555; color:white; border-radius:8px; font-size:14px; font-family:inherit; resize:none;">${flowState.notes || ''}</textarea>
         </div>`;
+}
+
+// Aviso de stock bajo el precio, para lo que se está por agregar (stockUse × cantidad)
+function stockNoteFor(stockUse, qty) {
+    const notes = [];
+    (stockUse || []).forEach(u => {
+        const e = stockEntry(u.key);
+        if (!e) return;
+        const name = stockProductName(u.key);
+        if (!stockIsToday(e)) { notes.push(`<div class="stock-note">📦 ${name}: stock sin cargar hoy</div>`); return; }
+        const avail = stockAvailable(u.key), need = u.n * (qty || 1);
+        if (avail + 1e-9 < need) notes.push(`<div class="stock-note out">📦 ${name}: quedan ${fmtQty(avail)} y este pedido lleva ${fmtQty(need)}${e.allowNegative ? ' (se vende igual, queda en negativo)' : ''}</div>`);
+        else notes.push(`<div class="stock-note">📦 ${name}: quedan ${fmtQty(avail)}</div>`);
+    });
+    return notes.join('');
 }
 
 // Precio de la pizza keto: el del primer formato habilitado (históricamente, 4 porciones)
@@ -2665,8 +2842,12 @@ function selectKetoVariety(idx) {
 function addKetoToOrder(price, desc) {
     const notesEl = document.getElementById('keto-notes');
     const notes = notesEl ? notesEl.value.trim() : '';
+    const stockUse = [{ key: stockKeyPizza(db.pizzas[flowState.selections[0]]), n: 1 }];
+    const falta = stockProblem(stockUse, flowState.qty);
+    if (falta) { stockBlockedDialog(falta); return; }
     currentOrder.push({
         type: 'keto',
+        stockUse,
         title: `Pizza Keto`,
         desc: `${desc} (${shortKetoDough(flowState.ketoDough)})`,
         qty: flowState.qty,
@@ -2688,7 +2869,11 @@ function changeEmpSplit(type, delta) {
     const varieties = getEmpanadaVarieties();
     let tot = varieties.reduce((sum, v) => sum + (flowState.empSplit[v.key] || 0), 0);
     if (flowState.empSplit[type] === undefined) flowState.empSplit[type] = 0;
-    if (delta > 0 && tot < req) flowState.empSplit[type]++;
+    if (delta > 0 && tot < req) {
+        const v = varieties.find(x => x.key === type);
+        if (v && !stockCanSell(stockKeyEmp(v), flowState.empSplit[type] + 1)) { stockBlockedDialog(`Empanada ${v.name}`); return; }
+        flowState.empSplit[type]++;
+    }
     else if (delta < 0 && flowState.empSplit[type] > 0) flowState.empSplit[type]--;
     renderFlow();
 }
@@ -2697,8 +2882,12 @@ function changeEmpSplit(type, delta) {
 function addPizzaToOrder(price, desc) {
     const notesEl = document.getElementById('pizza-notes');
     const notes = notesEl ? notesEl.value.trim() : '';
+    const stockUse = pizzaStockUse();
+    const falta = stockProblem(stockUse, flowState.qty);
+    if (falta) { stockBlockedDialog(falta); return; }
     currentOrder.push({
         type: 'pizza',
+        stockUse,
         title: pizzaItemTitle(),
         format: flowState.format ? flowState.format.key : null,
         desc: desc,
@@ -2716,8 +2905,12 @@ function addPizzaToOrder(price, desc) {
 function addEmpanadaUnidad() {
     const v = getEmpanadaVarieties().find(x => x.name === flowState.selections[0]);
     const price = empanadaVarietyPrice(v, 'unidad');
+    const stockUse = [{ key: stockKeyEmp(v), n: 1 }];
+    const falta = stockProblem(stockUse, flowState.qty);
+    if (falta) { stockBlockedDialog(falta); return; }
     currentOrder.push({
         type: 'empanada',
+        stockUse,
         title: `Empanada (${flowState.selections[0]})`,
         desc: 'Unidad',
         qty: flowState.qty,
@@ -2736,6 +2929,9 @@ function addEmpanadaPack() {
         .join(' / ');
     const req = flowState.size === 'media' ? 6 : 12;
     const price = currentEmpanadaPackPrice();
+    const stockUse = varieties.filter(v => (flowState.empSplit[v.key] || 0) > 0).map(v => ({ key: stockKeyEmp(v), n: flowState.empSplit[v.key] }));
+    const falta = stockProblem(stockUse, flowState.qty);
+    if (falta) { stockBlockedDialog(falta); return; }
     // Precio manual: opcionalmente guardarlo para esta combinación exacta
     if (flowState.manualPrice != null && flowState.saveCombo) saveEmpanadaCombo(flowState.size, flowState.empSplit, price);
     // Desglose por variedad (lo usa la exportación a Excel): cada empanada vale su parte proporcional del precio cobrado
@@ -2747,6 +2943,7 @@ function addEmpanadaPack() {
         title: `Empanadas - ${flowState.sizeName}`,
         desc: desc,
         empBreakdown,
+        stockUse,
         manualPrice: flowState.manualPrice != null,
         qty: flowState.qty,
         unitPrice: price,
@@ -2761,9 +2958,13 @@ function addSimpleToOrder() {
     const x = cat ? getSimpleItems(cat.key)[flowState.selections[0]] : null;
     if (!x) return;
     const price = Number(x.price) || 0;
+    const stockUse = [{ key: stockKeySimple(cat.key, x), n: 1 }];
+    const falta = stockProblem(stockUse, flowState.qty);
+    if (falta) { stockBlockedDialog(falta); return; }
     currentOrder.push({
         type: cat.key === 'extras' ? 'extra' : cat.key,
         category: cat.key,
+        stockUse,
         title: simpleItemTitle(x),
         desc: '',
         qty: flowState.qty,
@@ -2780,6 +2981,7 @@ function editFromTicket() {
         firestore.collection('branches').doc(currentBranch).collection('sales')
             .doc(lastSale.id).update({ status: 'cancelled' })
             .catch(e => console.warn('No se pudo anular la venta previa:', e));
+        applyStockForSale(lastSale.items, +1); // el pedido se vuelve a armar: devolver el stock
         lastSale = null;
     }
     resetFlow();
@@ -2994,6 +3196,13 @@ function calculateChange() {
 
 async function processPayment() {
     if (currentOrder.length === 0 || !orderMetadata.orderNumber) return;
+    // Último chequeo de stock (otro equipo pudo vender mientras se armaba el pedido).
+    // Lo reservado por este mismo pedido no cuenta dos veces: se mide el total pedido contra el stock real.
+    for (const key of [...new Set(currentOrder.flatMap(it => (it.stockUse || []).map(u => u.key)))]) {
+        const e = stockEntry(key);
+        if (!e || !stockIsToday(e) || e.allowNegative) continue;
+        if ((Number(e.qty) || 0) + 1e-9 < stockReserved(key)) { stockBlockedDialog(stockProductName(key)); return; }
+    }
     const esConsumo = paymentMethod === CONSUMO_METHOD && consumoPropioEnabled();
     const valorLista = currentOrder.reduce((sum, item) => sum + item.subtotal, 0);
     let total = esConsumo ? 0 : valorLista;
@@ -3059,6 +3268,7 @@ async function processPayment() {
         );
         if (!commit.synced) sale._pending = true;
         lastSale = sale;
+        applyStockForSale(sale.items, -1); // descontar stock (también los consumos propios: el producto salió igual)
         refillOrderPool(); // reponer números reservados si quedan pocos
         
         document.getElementById('ticket-date').innerText = new Date().toLocaleString('es-AR');
@@ -4097,6 +4307,8 @@ function anularVenta(id) {
             if (sale) {
                 sale.status = 'cancelled';
                 saveSales(sale);
+                // Devolver el stock solo si la venta es de hoy (el stock es diario)
+                if (localDateKey(sale.date) === localDateKey()) applyStockForSale(sale.items, +1);
                 
                 let msg = document.createElement('div');
                 msg.innerText = 'Venta anulada ✅';
@@ -4393,12 +4605,15 @@ function renderProductos() {
     // Solapas: pizzas, empanadas y una por cada categoría simple (aunque esté apagada, para poder cargarla)
     const tabs = [{ key: 'pizzas', label: '🍕 Pizzas' }, { key: 'empanadas', label: '🥟 Empanadas' }];
     getSimpleCategories(true).forEach(c => tabs.push({ key: c.key, label: `${c.emoji} ${c.label}`, off: c.enabled === false }));
+    tabs.push({ key: 'stock', label: '📦 Stock' });
     document.getElementById('prod-tabs').innerHTML = tabs.map(t =>
         `<button class="prod-tab" id="prod-tab-${t.key}" onclick="showProdTab('${t.key}')" title="${t.off ? 'Categoría apagada en esta sucursal (se prende en Configuración)' : ''}">${t.label}${t.off ? ' <small style="opacity:.6">(apagada)</small>' : ''}</button>`).join('');
     document.getElementById('prod-panels').innerHTML = tabs.map(t => `<div id="prod-panel-${t.key}" class="prod-panel"></div>`).join('');
     renderProdPizzas();
     renderProdEmpanadas();
     getSimpleCategories(true).forEach(c => renderProdSimple(c.key));
+    stockDraft = null; stockDirty = false;
+    renderProdStock();
     if (!tabs.find(t => t.key === prodActiveTab)) prodActiveTab = 'pizzas';
     showProdTab(prodActiveTab);
     updateProdDirty();
@@ -4412,6 +4627,9 @@ function showProdTab(tab) {
     document.querySelectorAll('#prod-panels .prod-panel').forEach(el => el.classList.toggle('active', el.id === `prod-panel-${tab}`));
     const empTab = document.getElementById('prod-tab-empanadas');
     if (empTab) empTab.innerHTML = '🥟 Empanadas' + (empOff ? ' <small style="opacity:.6">(apagada)</small>' : '');
+    // El stock se guarda con su propio botón (no forma parte del borrador de precios): ocultar la barra de abajo
+    const footer = document.getElementById('prod-footer');
+    if (footer) footer.style.display = tab === 'stock' ? 'none' : '';
 }
 
 // Mover un elemento de una lista del borrador (↑ / ↓) y volver a dibujar el panel
@@ -4516,7 +4734,7 @@ function prodTogglePizza(i) {
 }
 
 function prodAddPizza() {
-    const nueva = { name: '', enabled: true };
+    const nueva = { id: newProductId(), name: '', enabled: true };
     // Precios iniciales: los de la última variedad de la lista (o el default del formato)
     const ref = prodDraft.pizzas[prodDraft.pizzas.length - 1];
     getPizzaFormats().forEach(f => {
@@ -4702,7 +4920,7 @@ function prodSetSimple(key, i, field, value) {
 
 function prodAddSimple(key) {
     if (!Array.isArray(prodDraft[key])) prodDraft[key] = [];
-    prodDraft[key].push({ name: '', size: '', price: 0 });
+    prodDraft[key].push({ id: newProductId(), name: '', size: '', price: 0 });
     markProdDirty();
     renderProdSimple(key);
     focusLastProdInput(`prod-panel-${key}`);
@@ -4715,6 +4933,134 @@ function prodDeleteSimple(key, i) {
         { text: 'Cancelar', action: closeDialog, style: 'background:#555;' },
         { text: 'Eliminar', action: () => { closeDialog(); prodDraft[key].splice(i, 1); markProdDirty(); renderProdSimple(key); }, style: 'background:var(--danger);' }
     ]);
+}
+
+// ── Stock ──────────────────────────────────────────────────────────────
+// El stock NO forma parte del borrador de Productos: cambia con cada venta, así que se edita
+// y se guarda aparte (solo las filas tocadas), para no pisar lo que descontaron otras cajas.
+let stockDraft = null;   // { [key]: { track, initial, allowNegative } } (lo editable)
+let stockDirty = false;
+
+function stockRowsForBranch() {
+    const cats = getBranchConfig().categories || {};
+    const groups = [];
+    if (cats.pizza !== false || cats.keto) groups.push({ title: '🍕 Pizzas (variedades)', unit: 'pizzas', rows: getVisiblePizzas().map(p => ({ key: stockKeyPizza(p), name: p.name || 'sin nombre' })) });
+    if (cats.empanadas) groups.push({ title: '🥟 Empanadas (unidades)', unit: 'unidades', rows: getEmpanadaVarieties().map(v => ({ key: stockKeyEmp(v), name: `${v.emoji || ''} ${v.name}`.trim() })) });
+    getSimpleCategories().forEach(c => groups.push({ title: `${c.emoji} ${c.label}`, unit: 'unidades', rows: getSimpleItems(c.key).map(x => ({ key: stockKeySimple(c.key, x), name: simpleItemTitle(x) || 'sin nombre' })) }));
+    return groups.filter(g => g.rows.length);
+}
+
+function renderProdStock() {
+    const panel = document.getElementById('prod-panel-stock');
+    if (!panel) return;
+    const today = localDateKey();
+    const groups = stockRowsForBranch();
+    if (!stockDraft) {
+        stockDraft = {};
+        groups.forEach(g => g.rows.forEach(r => {
+            const e = branchStock[r.key] || {};
+            stockDraft[r.key] = { track: !!e.track, initial: (e.track && e.date === today && e.initial != null) ? Number(e.initial) : null, allowNegative: !!e.allowNegative, touched: false };
+        }));
+    }
+    const fmtDate = d => d ? d.split('-').reverse().join('/') : '';
+    const rowHtml = (r, unit) => {
+        const d = stockDraft[r.key] || (stockDraft[r.key] = { track: false, initial: null, allowNegative: false, touched: false });
+        const e = branchStock[r.key] || {};
+        const live = e.track && e.date === today;
+        const sold = live ? (Number(e.initial) || 0) - (Number(e.qty) || 0) : 0;
+        // Lo que quedaría con lo cargado en el borrador: cargado − vendido hoy
+        const left = d.track && d.initial != null ? d.initial - sold : null;
+        const leftCls = left == null ? '' : (left <= 0 ? 'out' : (left <= 3 ? 'low' : ''));
+        return `
+        <tr class="${d.track ? '' : 'prod-row-off'}">
+            <td style="text-align:left; font-size:15px;">${r.name}</td>
+            <td><label class="cfg-toggle" style="justify-content:center;"><input type="checkbox" ${d.track ? 'checked' : ''} onchange="stockSet('${r.key}', 'track', this.checked)"><span class="cfg-switch"></span></label></td>
+            <td>${d.track ? `<input type="number" class="prod-input" min="0" step="any" value="${d.initial == null ? '' : d.initial}" placeholder="${unit}" oninput="stockSet('${r.key}', 'initial', this.value)">` : '<span style="color:#666">—</span>'}</td>
+            <td class="stock-sold">${d.track ? (live ? fmtQty(sold) : (e.track && e.date ? `<span title="Último stock cargado el ${fmtDate(e.date)}">sin cargar hoy</span>` : '—')) : ''}</td>
+            <td><span class="stock-left ${leftCls}">${left == null ? (d.track ? '<span style="color:#f39c12; font-size:12px; font-weight:normal;">cargá la cantidad</span>' : '') : fmtQty(left)}</span></td>
+            <td>${d.track ? `<label class="cfg-toggle" style="justify-content:center;"><input type="checkbox" ${d.allowNegative ? 'checked' : ''} onchange="stockSet('${r.key}', 'allowNegative', this.checked)"><span class="cfg-switch"></span></label>` : ''}</td>
+        </tr>`;
+    };
+    const tracked = Object.values(stockDraft).filter(d => d.track).length;
+    panel.innerHTML = `
+        <div class="prod-card">
+            <h3>📦 Stock del día — ${fmtDate(today)} · ${BRANCH_LABELS[currentBranch] || currentBranch}</h3>
+            <p class="prod-hint">Prendé <strong>Controlar stock</strong> en los productos que quieras contar y cargá la <strong>cantidad para hoy</strong> (ej.: 20 pizzas). Cada venta descuenta del stock y la Caja muestra cuánto queda; cuando llega a cero el producto se bloquea, salvo que le permitas <strong>vender sin stock</strong> (queda en negativo). El stock es por día: mañana aparece "sin cargar hoy" hasta que cargues la cantidad nueva. Las pizzas descuentan por variedad: una mitad descuenta ½, un cuarto ¼ (y en formatos tipo "media pizza" lo que indique <em>Equivale a</em> en ⚙️ Configuración). La pizza keto descuenta de la misma variedad.</p>
+            <div style="overflow-x:auto;"><table class="prod-table">
+                <thead><tr><th style="text-align:left;">Producto</th><th>Controlar stock</th><th>Cargado hoy</th><th>Vendido hoy</th><th>Quedan</th><th>Vender sin stock</th></tr></thead>
+                <tbody>
+                ${groups.map(g => `<tr class="stock-group"><th colspan="6" class="stock-group-title">${g.title}</th></tr>${g.rows.map(r => rowHtml(r, g.unit)).join('')}`).join('') || '<tr><td colspan="6" class="prod-empty">No hay productos visibles en esta sucursal.</td></tr>'}
+                </tbody>
+            </table></div>
+            <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:14px;">
+                <button class="prod-add" style="margin-top:0; background:${stockDirty ? 'var(--primary)' : '#27ae60'};" onclick="saveStock()">💾 Guardar stock</button>
+                <span style="font-size:13px; color:var(--text-muted);">${stockDirty ? '<span style="color:#f39c12; font-weight:bold;">● Hay cambios de stock sin guardar</span>' : `${tracked} producto(s) con control de stock`}</span>
+            </div>
+        </div>`;
+}
+
+function stockSet(key, field, value) {
+    const d = stockDraft && stockDraft[key];
+    if (!d) return;
+    if (field === 'initial') { const n = prodNum(value); d.initial = (value === '' || n == null) ? null : n; }
+    else d[field] = !!value;
+    d.touched = true;
+    stockDirty = true;
+    if (field !== 'initial') renderProdStock();
+    else {
+        const btn = document.querySelector('#prod-panel-stock .prod-add');
+        if (btn) btn.style.background = 'var(--primary)';
+    }
+}
+
+async function saveStock() {
+    if (!stockDraft) return;
+    const today = localDateKey();
+    const args = [];
+    const errores = [];
+    Object.entries(stockDraft).forEach(([key, d]) => {
+        if (!d.touched) return;
+        const prev = branchStock[key] || {};
+        let entry;
+        if (!d.track) {
+            entry = { ...prev, track: false };
+        } else {
+            if (d.initial == null) { errores.push(`• ${stockProductName(key)}: falta la cantidad para hoy.`); return; }
+            // Ya había stock de hoy: se conserva lo vendido (qty = cargado − vendido). Día nuevo: qty = cargado.
+            const sold = (prev.track && prev.date === today) ? (Number(prev.initial) || 0) - (Number(prev.qty) || 0) : 0;
+            entry = { track: true, initial: d.initial, qty: d.initial - sold, date: today, allowNegative: !!d.allowNegative };
+        }
+        args.push(new firebase.firestore.FieldPath('stock', key), entry);
+    });
+    if (errores.length) { showDialog('Revisá el stock', errores.join('<br>'), [{ text: 'OK', action: closeDialog }]); return; }
+    if (!args.length) { prodToast('No había cambios de stock', '#555'); return; }
+    try {
+        showLoading('Guardando stock...');
+        const ref = firestore.collection('branches').doc(currentBranch);
+        try { await ref.update(...args); }
+        catch (e) {
+            if (e.code !== 'not-found') throw e;
+            await ref.set({ stock: {} }, { merge: true }); await ref.update(...args);
+        }
+        // Reflejar en memoria sin esperar el snapshot
+        Object.entries(stockDraft).forEach(([key, d]) => {
+            if (!d.touched) return;
+            const prev = branchStock[key] || {};
+            if (!d.track) branchStock[key] = { ...prev, track: false };
+            else {
+                const sold = (prev.track && prev.date === today) ? (Number(prev.initial) || 0) - (Number(prev.qty) || 0) : 0;
+                branchStock[key] = { track: true, initial: d.initial, qty: d.initial - sold, date: today, allowNegative: !!d.allowNegative };
+            }
+            d.touched = false;
+        });
+        stockDirty = false;
+        renderProdStock();
+        refreshStockViews();
+        prodToast('📦 Stock guardado ✅');
+    } catch (e) {
+        console.error('Error guardando stock:', e);
+        showDialog('Error', 'No se pudo guardar el stock: ' + (e.message || e), [{ text: 'OK', action: closeDialog }]);
+    } finally { hideLoading(); }
 }
 
 // ── Descartar / Guardar ────────────────────────────────────────────────
@@ -4854,6 +5200,7 @@ function renderConfigBody() {
                 <option value="manual" ${f.fractionMode !== 'auto' ? 'selected' : ''}>Manual (se carga en Productos)</option>
                 <option value="auto" ${f.fractionMode === 'auto' ? 'selected' : ''}>Automático (proporcional)</option>
             </select>` : '<span style="color:#666; font-size:12px;">—</span>'}</td>
+            <td><input type="number" class="prod-input" style="width:80px;" min="0.05" step="0.05" value="${Number(f.stockFactor) > 0 ? f.stockFactor : 1}" title="Cuántas pizzas del stock descuenta una unidad de este formato (ej.: media pizza = 0,5)" oninput="cfgSetFormat(${i}, 'stockFactor', this.value)"></td>
             <td style="text-align:center;"><button class="prod-eye ${f.enabled === false ? 'off' : ''}" title="${f.enabled === false ? 'Apagado: click para habilitar' : 'Habilitado: click para apagar'}" onclick="cfgSetFormat(${i}, 'enabled', ${f.enabled === false})">${f.enabled === false ? '🚫' : '👁️'}</button></td>
             <td style="text-align:center;"><button class="prod-del" title="Eliminar formato" onclick="cfgDeleteFormat(${i})">🗑️</button></td>
         </tr>`).join('');
@@ -4895,8 +5242,8 @@ function renderConfigBody() {
             <h3>🍕 Formatos de pizza</h3>
             <p class="prod-hint">Cada formato es un tamaño o porción que se vende (4 porciones, media pizza, 2 porciones...). <strong>Variedades</strong> dice en cuántas partes se puede dividir; <strong>precio por mitad / cuarto</strong> en manual se carga por variedad en Productos, en automático es la parte proporcional del precio entero. El orden es el de los botones de la Caja.</p>
             <div style="overflow-x:auto;"><table class="prod-table">
-                <thead><tr><th></th><th>Emoji</th><th>Nombre</th><th>Variedades</th><th>Precio por mitad / cuarto</th><th>Caja</th><th></th></tr></thead>
-                <tbody>${fmtRows || '<tr><td colspan="7" class="prod-empty">No hay formatos. Agregá al menos uno.</td></tr>'}</tbody>
+                <thead><tr><th></th><th>Emoji</th><th>Nombre</th><th>Variedades</th><th>Precio por mitad / cuarto</th><th>Equivale a<br><small style="font-weight:normal;text-transform:none;">(pizzas de stock)</small></th><th>Caja</th><th></th></tr></thead>
+                <tbody>${fmtRows || '<tr><td colspan="8" class="prod-empty">No hay formatos. Agregá al menos uno.</td></tr>'}</tbody>
             </table></div>
             <button class="prod-add" onclick="cfgAddFormat()">➕ Nuevo formato</button>
         </div>
@@ -4942,6 +5289,7 @@ function cfgSetFormat(i, field, value) {
     const f = cfgDraft.pizzaFormats[i];
     if (!f) return;
     if (field === 'parts') f.parts = Number(value);
+    else if (field === 'stockFactor') { const n = Number(String(value).replace(',', '.')); if (n > 0) f.stockFactor = n; }
     else f[field] = value;
     markCfgDirty();
     if (field === 'parts' || field === 'enabled') renderConfigBody();
